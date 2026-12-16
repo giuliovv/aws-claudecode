@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+require("node:dns").setDefaultResultOrder("ipv4first");
 const fs = require('fs');
 const { spawn } = require('child_process');
 
@@ -84,23 +85,35 @@ function clearChatSession(chatId) {
 
 async function telegram(method, payload) {
   const timeoutMs = method === 'getUpdates' ? 45000 : 15000;
-  const response = await fetch(`${telegramApiBase}/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  // This host has no working IPv6 route to Telegram, and a dropped connection after a long Codex turn used to lose the reply.
+  // Sends are retried; getUpdates is retried by the poll loop.
+  const attempts = method === 'getUpdates' ? 1 : 6;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetch(`${telegramApiBase}/${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
 
-  if (!response.ok) {
-    throw new Error(`Telegram API HTTP ${response.status}`);
+      if (!response.ok) {
+        throw new Error(`Telegram API HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (!data.ok) {
+        throw new Error(`Telegram API error: ${data.description || 'unknown error'}`);
+      }
+
+      return data.result;
+    } catch (error) {
+      const permanent = /Telegram API (HTTP 4\d\d|error)/.test(String(error.message)) && !/HTTP 429/.test(String(error.message));
+      if (attempt >= attempts || permanent) throw error;
+      console.error(new Date().toISOString(), `Telegram ${method} failed (attempt ${attempt}/${attempts}), retrying:`, error.cause?.code || error.message);
+      await delay(Math.min(2000 * attempt, 10000));
+    }
   }
-
-  const data = await response.json();
-  if (!data.ok) {
-    throw new Error(`Telegram API error: ${data.description || 'unknown error'}`);
-  }
-
-  return data.result;
 }
 
 async function sendMessage(chatId, text, replyToMessageId) {

@@ -33,6 +33,12 @@ CODEX_ALLOWED_CHAT_ID=377533459
 ```
 
 
+## Delivery retries (2026-12-16)
+
+Two Codex replies were lost because the single `sendMessage` after a long turn failed with `fetch failed ... ETIMEDOUT` and the error was only logged. This host has no working IPv6 route to Telegram (`curl -6` fails, `curl -4` works). `bot/local-codex-telegram.js` now prefers IPv4 and retries non-`getUpdates` calls up to 6 times with backoff (permanent 4xx errors other than 429 still fail at once). After changing the template, copy it to `/home/ubuntu/codex-telegram-bot.js` and `sudo systemctl restart codex-telegram`.
+
+Starting a fresh Codex thread: run `codex exec --json "<handoff prompt>"`, read `thread_id` from the `thread.started` event, and write it to `chats.<chatId>.threadId` in `~/.codex-telegram-state.json` (back it up first; the bridge re-reads the file per message).
+
 ## Codex Bridge Behavior
 
 Script template: `bot/local-codex-telegram.js`.
