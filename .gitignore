@@ -4,3 +4,5 @@ cdk.out/
 *.js.map
 .env
 *.d.ts
+__pycache__/
+*.pyc

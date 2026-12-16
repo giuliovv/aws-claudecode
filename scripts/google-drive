@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Read-only Google Drive OAuth for an agent on a remote host (no public callback server)."""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DIRECTORY = Path.home() / '.config' / 'agent-google-drive'
+SCOPE = 'https://www.googleapis.com/auth/drive.readonly'
+REDIRECT = 'http://127.0.0.1:8765/'
+AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
+TOKEN_URL = 'https://oauth2.googleapis.com/token'
+
+
+def save(name, value):
+    DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
+    DIRECTORY.chmod(0o700)
+    target = DIRECTORY / name
+    temp = DIRECTORY / ('.' + name + '.' + secrets.token_hex(8))
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def load(name):
+    try:
+        return json.loads((DIRECTORY / name).read_text())
+    except FileNotFoundError:
+        raise SystemExit(f'Missing {name}. See docs/google-drive.md for setup.')
+
+
+def request_json(url, form=None, token=None):
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            details = json.load(error)
+            value = details.get('error', {})
+            code = value.get('status', str(error.code)) if isinstance(value, dict) else value
+        except (ValueError, AttributeError):
+            code = str(error.code)
+        raise SystemExit(f'Google request failed: {code}. Tokens and response bodies were not logged.')
+
+
+def start(args):
+    if args.client_json:
+        source = json.loads(Path(args.client_json).expanduser().read_text())
+        client = source.get('installed')
+        if not client or not client.get('client_id') or not client.get('client_secret'):
+            raise SystemExit('Use the JSON downloaded for a Desktop OAuth client.')
+        save('client.json', {'client_id': client['client_id'], 'client_secret': client['client_secret']})
+    client = load('client.json')
+    verifier = secrets.token_urlsafe(48)
+    state = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+    save('pending.json', {'state': state, 'verifier': verifier, 'created_at': time.time()})
+    params = {'client_id': client['client_id'], 'redirect_uri': REDIRECT, 'response_type': 'code',
+              'scope': SCOPE, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256',
+              'access_type': 'offline', 'prompt': 'consent'}
+    print(AUTH_URL + '?' + urllib.parse.urlencode(params))
+    print('\nAfter consent, your browser redirects to 127.0.0.1 and may show an error. Copy that entire address back to the agent. The pending login expires locally in 15 minutes.')
+
+
+def finish(args):
+    pending, client = load('pending.json'), load('client.json')
+    if time.time() - pending['created_at'] > 900:
+        raise SystemExit('Login expired. Run start again.')
+    response = Path(args.response_file).read_text().strip() if args.response_file else sys.stdin.read().strip()
+    url = urllib.parse.urlsplit(response)
+    if url.scheme != 'http' or url.hostname != '127.0.0.1' or url.port != 8765 or url.path != '/':
+        raise SystemExit('Expected the full http://127.0.0.1:8765/ redirect URL, including code and state.')
+    query = urllib.parse.parse_qs(url.query)
+    state = query.get('state', [''])[0]
+    if not secrets.compare_digest(state, pending['state']):
+        raise SystemExit('OAuth state mismatch. Start a new login; no token was exchanged.')
+    if 'error' in query:
+        raise SystemExit('Google authorization was declined. Run start to try again.')
+    code = query.get('code', [''])[0]
+    if not code:
+        raise SystemExit('The redirect URL has no authorization code.')
+    token = request_json(TOKEN_URL, {'client_id': client['client_id'], 'client_secret': client['client_secret'],
+        'code': code, 'code_verifier': pending['verifier'], 'redirect_uri': REDIRECT, 'grant_type': 'authorization_code'})
+    if not token.get('refresh_token'):
+        raise SystemExit('No refresh token returned. Start a fresh consent flow.')
+    if SCOPE not in token.get('scope', '').split():
+        raise SystemExit('Drive read-only access was not granted. No token was saved.')
+    token['expires_at'] = time.time() + token.get('expires_in', 3600)
+    save('token.json', token)
+    (DIRECTORY / 'pending.json').unlink(missing_ok=True)
+    print('Google Drive connected with read-only access. Credentials stored privately; no token printed.')
+
+
+def access_token():
+    token = load('token.json')
+    if token.get('expires_at', 0) < time.time() + 60:
+        client = load('client.json')
+        refreshed = request_json(TOKEN_URL, {'client_id': client['client_id'], 'client_secret': client['client_secret'],
+            'refresh_token': token['refresh_token'], 'grant_type': 'refresh_token'})
+        token.update(refreshed)
+        token['expires_at'] = time.time() + refreshed.get('expires_in', 3600)
+        save('token.json', token)
+    return token['access_token']
+
+
+def list_files(args):
+    clauses = ['trashed = false']
+    if args.query:
+        escaped = args.query.replace('\\', '\\\\').replace("'", "\\'")
+        clauses.append(f"name contains '{escaped}'")
+    if args.folder:
+        escaped = args.folder.replace('\\', '\\\\').replace("'", "\\'")
+        clauses.append(f"'{escaped}' in parents")
+    params = {'q': ' and '.join(clauses), 'pageSize': args.limit, 'orderBy': 'modifiedTime desc',
+              'fields': 'nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)',
+              'supportsAllDrives': 'true', 'includeItemsFromAllDrives': 'true'}
+    result = request_json('https://www.googleapis.com/drive/v3/files?' + urllib.parse.urlencode(params), token=access_token())
+    print(json.dumps(result, indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    command = commands.add_parser('start', help='Create a PKCE authorization link')
+    command.add_argument('--client-json')
+    command.set_defaults(run=start)
+    command = commands.add_parser('finish', help='Read the full redirect URL from stdin or a private file')
+    command.add_argument('--response-file')
+    command.set_defaults(run=finish)
+    command = commands.add_parser('list', help='List/search accessible Drive files')
+    command.add_argument('--query')
+    command.add_argument('--folder')
+    command.add_argument('--limit', type=int, choices=range(1, 101), default=20)
+    command.set_defaults(run=list_files)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == '__main__':
+    main()
