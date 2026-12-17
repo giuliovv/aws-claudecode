@@ -39,6 +39,10 @@ Two Codex replies were lost because the single `sendMessage` after a long turn f
 
 Starting a fresh Codex thread: run `codex exec --json "<handoff prompt>"`, read `thread_id` from the `thread.started` event, and write it to `chats.<chatId>.threadId` in `~/.codex-telegram-state.json` (back it up first; the bridge re-reads the file per message).
 
+## Codex sign-in is not done from Telegram
+
+The container worker's ChatGPT login (`~/.codex-worker`) is handled in the capture app (admin panel at app.valid.company, backed by `cloud_slam/ops/worker.py`). The bridge has no `/login` command by design.
+
 ## Codex Bridge Behavior
 
 Script template: `bot/local-codex-telegram.js`.
