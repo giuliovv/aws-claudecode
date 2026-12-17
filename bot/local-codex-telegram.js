@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 require("node:dns").setDefaultResultOrder("ipv4first");
 const fs = require('fs');
-const { spawn, spawnSync } = require('child_process');
-const os = require('os');
-const path = require('path');
+const { spawn } = require('child_process');
 
 const TELEGRAM_TOKEN = process.env.CODEX_TELEGRAM_BOT_TOKEN || '';
 const MODEL = process.env.CODEX_MODEL || 'gpt-5.3-codex';
@@ -259,42 +257,6 @@ function runCodex(chatId, prompt) {
   });
 }
 
-// /login [main]: ChatGPT device-code sign-in for Codex, driven from Telegram. Default signs in the container worker's own CODEX_HOME
-// (~/.codex-worker), which is mounted into the shape-worker container; "main" re-signs this bridge's own login. The login runs
-// in the background so the poll loop is not blocked while you complete it in a browser.
-let loginProcess = null;
-function startDeviceLogin(chatId, target) {
-  if (loginProcess) return sendMessage(chatId, 'A login is already in progress. Finish it or wait for it to expire (15 minutes).');
-  const home = target === 'main' ? path.join(os.homedir(), '.codex') : path.join(os.homedir(), '.codex-worker');
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  // `script` gives codex a pseudo-terminal; without one it prints nothing until the login finishes.
-  const child = spawn('script', ['-qfc', 'codex login --device-auth', '/dev/null'], { env: { ...process.env, CODEX_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
-  loginProcess = child;
-  let output = '';
-  let announced = false;
-  const timer = setTimeout(() => child.kill('SIGTERM'), 15 * 60 * 1000);
-  const onData = (chunk) => {
-    output += chunk.toString().replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
-    const url = output.match(/https:\/\/\S+\/codex\/device/);
-    const code = output.match(/\b[A-Z0-9]{4}-[A-Z0-9]{5}\b/);
-    if (!announced && url && code) {
-      announced = true;
-      sendMessage(chatId, `Sign in to ChatGPT for Codex (${target === 'main' ? 'bridge' : 'worker'} login):\n1. Open ${url[0]}\n2. Enter the code ${code[0]} (expires in 15 minutes)\nOnly continue if you started this.`).catch((e) => console.error(e));
-    }
-  };
-  child.stdout.on('data', onData);
-  child.stderr.on('data', onData);
-  child.on('close', (code) => {
-    clearTimeout(timer);
-    loginProcess = null;
-    const status = spawnSync('codex', ['login', 'status'], { env: { ...process.env, CODEX_HOME: home }, encoding: 'utf8' });
-    const line = `${status.stdout || ''}${status.stderr || ''}`.trim().split('\n')[0] || 'unknown';
-    sendMessage(chatId, code === 0 ? `Login finished: ${line}` : `Login did not complete (exit ${code}). Status: ${line}. Send /login to try again.`).catch((e) => console.error(e));
-  });
-  child.on('error', (e) => { loginProcess = null; sendMessage(chatId, `Could not start login: ${e.message}`).catch(() => {}); });
-  return Promise.resolve();
-}
-
 async function handleMessage(message) {
   const chatId = message.chat && message.chat.id;
   if (!chatId || !isAllowedChat(chatId)) {
@@ -316,11 +278,6 @@ async function handleMessage(message) {
     const status = busy ? `busy: ${currentTask}` : 'idle';
     const session = getChatSession(chatId);
     await sendMessage(chatId, `Codex bot is ${status}.\nworkdir: ${WORKDIR}\nmodel: ${MODEL}\nthread: ${session && session.threadId ? session.threadId : 'none'}`, message.message_id);
-    return;
-  }
-
-  if (text === '/login' || text === '/login main' || text === '/login worker') {
-    await startDeviceLogin(chatId, text === '/login main' ? 'main' : 'worker');
     return;
   }
 

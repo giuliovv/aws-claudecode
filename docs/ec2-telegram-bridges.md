@@ -39,10 +39,6 @@ Two Codex replies were lost because the single `sendMessage` after a long turn f
 
 Starting a fresh Codex thread: run `codex exec --json "<handoff prompt>"`, read `thread_id` from the `thread.started` event, and write it to `chats.<chatId>.threadId` in `~/.codex-telegram-state.json` (back it up first; the bridge re-reads the file per message).
 
-## /login (ChatGPT sign-in from Telegram)
-
-`/login` starts `codex login --device-auth` for the container worker's own login (`CODEX_HOME=~/.codex-worker`, mounted into the `shape-worker` container) and replies with the device URL and one-time code; `/login main` re-signs this bridge's own `~/.codex`. It runs in the background (15 minute limit) and reports the result. The worker has its own login so refresh-token rotation inside the container cannot invalidate the bridge's login.
-
 ## Codex Bridge Behavior
 
 Script template: `bot/local-codex-telegram.js`.
