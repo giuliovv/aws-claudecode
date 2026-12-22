@@ -612,6 +612,13 @@ async function poll() {
   }
 }
 
+require('./oncall.cjs').startOncall({
+  socketPath: '/home/ubuntu/.claude-oncall.sock',
+  receiptsPath: '/home/ubuntu/.claude-oncall-receipts.json',
+  loadChats: () => loadJson(STATE_FILE, { chats: {} }).chats,
+  topicQueues, projectQueues, workdir, runClaude, sendMessage,
+});
+
 poll().catch((error) => {
   console.error(error);
   process.exit(1);

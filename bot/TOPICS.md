@@ -24,3 +24,14 @@ General tasks must avoid editing a project that is active in another topic.
 
 Check: `node --test bot/topic-routing.test.cjs`.
 Service: `claude-channels.service`.
+
+## House Swipe on-call
+
+The hourly watcher at `/home/ubuntu/london-rentals/ops/housefinder_watch.py`
+submits `POST /oncall` over `/home/ubuntu/.claude-oncall.sock` (owner-only mode
+0600). The bridge requires exactly one configured House Swipe topic and uses its
+session, topic queue, project queue and Telegram thread. No fallback to the private
+conversation occurs. The watcher leaves alerts pending if delivery fails.
+Delivery IDs are recorded after sending to suppress repeat notifications on retry.
+`testOnly: true` sends a labelled notification without invoking Claude.
+Tests: `node --test bot/topic-routing.test.cjs bot/oncall.test.cjs`.

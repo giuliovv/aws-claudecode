@@ -41,7 +41,7 @@ test('bridge preserves legacy session, isolates topic state, routes replies to t
     fs.writeFileSync(stateFile, JSON.stringify({ chats: { '123': {sessionId:'original'} } }));
     const sandbox = { require:createRequire(__filename), process:{env:{CLAUDE_TELEGRAM_BOT_TOKEN:'test', CLAUDE_ALLOWED_CHAT_ID:'123', CLAUDE_TELEGRAM_STATE_FILE:stateFile},pid:123}, console, setTimeout, clearTimeout };
     vm.createContext(sandbox);
-    const source = fs.readFileSync(path.join(__dirname,'local-claude-telegram.js'),'utf8').split('\npoll().catch')[0];
+    const source = fs.readFileSync(path.join(__dirname,'local-claude-telegram.js'),'utf8').split("\nrequire('./oncall.cjs')")[0];
     vm.runInContext(source, sandbox);
     const sent=[]; sandbox.capture=(method,payload)=>{sent.push({method,payload});return Promise.resolve({});};
     vm.runInContext('telegram = capture',sandbox);
