@@ -4,7 +4,7 @@ require('node:dns').setDefaultResultOrder('ipv4first');
 
 const fs = require('fs');
 const { spawn } = require('child_process');
-const { context, PROJECTS, scopeKey, allowed, projectFromName, Queues } = require('./topic-routing.cjs');
+const { context, PROJECTS, scopeKey, allowed, projectFromName, acceptsBotMessage, lockedCommand, Queues } = require('./topic-routing.cjs');
 const topicQueues = new Queues();
 const projectQueues = new Queues();
 
@@ -376,7 +376,7 @@ function runClaude(chatId, prompt) {
       '--output-format', 'json',
       '--model', model,
       '--dangerously-skip-permissions',
-      '--append-system-prompt', APPEND_SYSTEM_PROMPT,
+      '--append-system-prompt', APPEND_SYSTEM_PROMPT + (getChatState(chatId)?.project === 'management' ? ' This is the Management topic for EC2 operations, agent bridges, monitoring and server maintenance. Keep project development in its project topic.' : ''),
     ];
 
     if (session?.sessionId) {
@@ -385,7 +385,8 @@ function runClaude(chatId, prompt) {
 
     args.push(prompt);
 
-    const child = spawn(CLAUDE_BIN, args, {
+    const [binary, lockedArgs] = lockedCommand(CLAUDE_BIN, args, workdir(chatId));
+    const child = spawn(binary, lockedArgs, {
       cwd: workdir(chatId),
       env: {
         ...process.env,
@@ -440,7 +441,7 @@ function runClaude(chatId, prompt) {
 
 async function handleMessage(message) {
   const chatId = message.chat?.id;
-  if (!chatId || !allowed(message, ALLOWED_CHAT_ID)) return;
+  if (!chatId || !allowed(message, ALLOWED_CHAT_ID) || !acceptsBotMessage(message, 'giuliowd_bot')) return;
 
   const text = (message.text || '').trim().replace(/^(\/\w+)@\w+/, '$1');
   const topicName = message.forum_topic_created?.name || message.forum_topic_edited?.name;
@@ -457,7 +458,7 @@ async function handleMessage(message) {
   if (text === '/project' || text.startsWith('/project ')) {
     const project = text.slice(8).trim().toLowerCase();
     if (!PROJECTS[project]) {
-      await sendMessage(chatId, 'Choose a project for this topic: /project robots, /project houseswipe, /project murder, or /project general.', message.message_id);
+      await sendMessage(chatId, 'Choose a project for this topic: /project robots, /project houseswipe, /project murder, /project management, or /project general.', message.message_id);
       return;
     }
     const state = loadJson(STATE_FILE, { chats: {} });
@@ -476,7 +477,7 @@ async function handleMessage(message) {
     return;
   }
   if (message.chat.type !== 'private' && !getChatState(chatId)?.project && !text.startsWith('/')) {
-    await sendMessage(chatId, 'Connect this topic first: /project robots, /project houseswipe, /project murder, or /project general.', message.message_id);
+    await sendMessage(chatId, 'Connect this topic first: /project robots, /project houseswipe, /project murder, /project management, or /project general.', message.message_id);
     return;
   }
   if (text === '/start' || text === '/help') {
@@ -597,7 +598,7 @@ async function poll() {
         offset = update.update_id + 1;
         saveOffset(offset);
         const message = update.message;
-        if (message && allowed(message, ALLOWED_CHAT_ID)) {
+        if (message && allowed(message, ALLOWED_CHAT_ID) && acceptsBotMessage(message, 'giuliowd_bot')) {
           const key = scopeKey(message.chat.id, message.message_thread_id);
           console.log(`Telegram message received: scope=${key}`);
           context.run({ key, threadId: message.message_thread_id }, () => {

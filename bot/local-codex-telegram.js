@@ -2,6 +2,12 @@
 require("node:dns").setDefaultResultOrder("ipv4first");
 const fs = require('fs');
 const { spawn } = require('child_process');
+const { context, PROJECTS, scopeKey, allowed, projectFromName, acceptsBotMessage, lockedCommand, Queues } = require('/home/ubuntu/aws-claudecode/bot/topic-routing.cjs');
+const topicQueues = new Queues();
+const projectQueues = new Queues();
+const activeTasks = new Map();
+function stateKey(chatId) { return context.getStore()?.key || String(chatId); }
+function workdir(chatId) { return PROJECTS[getChatSession(chatId)?.project] || WORKDIR; }
 
 const TELEGRAM_TOKEN = process.env.CODEX_TELEGRAM_BOT_TOKEN || '';
 const MODEL = process.env.CODEX_MODEL || 'gpt-5.3-codex';
@@ -19,8 +25,7 @@ if (!TELEGRAM_TOKEN) {
 
 const telegramApiBase = `https://api.telegram.org/bot${TELEGRAM_TOKEN}`;
 
-let busy = false;
-let currentTask = 'idle';
+
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,23 +68,24 @@ function loadState() {
 }
 
 function saveState(state) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+  fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(state, null, 2), {mode:0o600});
+  fs.renameSync(STATE_FILE + '.tmp', STATE_FILE);
 }
 
 function getChatSession(chatId) {
   const state = loadState();
-  return state.chats[String(chatId)] || null;
+  return state.chats[stateKey(chatId)] || null;
 }
 
 function setChatSession(chatId, threadId) {
   const state = loadState();
-  state.chats[String(chatId)] = { threadId, updatedAt: new Date().toISOString() };
+  state.chats[stateKey(chatId)] = { ...state.chats[stateKey(chatId)], threadId, updatedAt: new Date().toISOString() };
   saveState(state);
 }
 
 function clearChatSession(chatId) {
   const state = loadState();
-  delete state.chats[String(chatId)];
+  if (state.chats[stateKey(chatId)]) delete state.chats[stateKey(chatId)].threadId;
   saveState(state);
 }
 
@@ -121,6 +127,7 @@ async function sendMessage(chatId, text, replyToMessageId) {
   for (const chunk of chunks) {
     await telegram('sendMessage', {
       chat_id: chatId,
+      message_thread_id: context.getStore()?.threadId,
       text: chunk,
       reply_to_message_id: replyToMessageId,
       allow_sending_without_reply: true,
@@ -129,11 +136,8 @@ async function sendMessage(chatId, text, replyToMessageId) {
   }
 }
 
-function isAllowedChat(chatId) {
-  return !ALLOWED_CHAT_ID || String(chatId) === ALLOWED_CHAT_ID;
-}
-
 function runCodex(chatId, prompt) {
+  if (getChatSession(chatId)?.project === 'management') prompt = 'Management topic: EC2 operations, agent bridges, monitoring and server maintenance. Keep project development in its project topic.\n\n' + prompt;
   return new Promise((resolve) => {
     const session = getChatSession(chatId);
     const args = session && session.threadId
@@ -153,14 +157,16 @@ function runCodex(chatId, prompt) {
         '--skip-git-repo-check',
         '--dangerously-bypass-approvals-and-sandbox',
         '-C',
-        WORKDIR,
+        workdir(chatId),
         '-m',
         MODEL,
         '--json',
         prompt,
       ];
 
-    const child = spawn('codex', args, {
+    const [binary, lockedArgs] = lockedCommand('codex', args, workdir(chatId));
+    const child = spawn(binary, lockedArgs, {
+      cwd: workdir(chatId),
       env: {
         ...process.env,
         HOME: '/home/ubuntu',
@@ -259,25 +265,53 @@ function runCodex(chatId, prompt) {
 
 async function handleMessage(message) {
   const chatId = message.chat && message.chat.id;
-  if (!chatId || !isAllowedChat(chatId)) {
+  if (!chatId || !allowed(message, ALLOWED_CHAT_ID) || !acceptsBotMessage(message, 'chatgiuliowd_bot', true)) {
     return;
   }
 
-  const text = (message.text || '').trim();
+  const text = (message.text || '').trim().replace(/^(\/\w+)@\w+/, '$1').replace(/@chatgiuliowd_bot\b/gi, '').trim();
+  const topicName = message.forum_topic_created?.name || message.forum_topic_edited?.name;
+  if (topicName) {
+    const state = loadState();
+    const current = state.chats[stateKey(chatId)] || {};
+    const project = projectFromName(topicName);
+    state.chats[stateKey(chatId)] = { ...current, topicName, ...(!current.threadId && project ? {project} : {}) };
+    saveState(state);
+    return;
+  }
+  if (text === '/project' || text.startsWith('/project ')) {
+    const project = text.slice(8).trim().toLowerCase();
+    if (!PROJECTS[project]) {
+      await sendMessage(chatId, 'Choose: robots, houseswipe, murder, management, general. Example: /project@chatgiuliowd_bot management', message.message_id);
+      return;
+    }
+    const state = loadState(); const current = state.chats[stateKey(chatId)] || {};
+    if (current.threadId && current.project !== project) {
+      await sendMessage(chatId, 'Use /reset@chatgiuliowd_bot before changing this topic project.', message.message_id);
+      return;
+    }
+    state.chats[stateKey(chatId)] = { ...current, project }; saveState(state);
+    await sendMessage(chatId, `Codex topic connected to ${project}. Mention @chatgiuliowd_bot or reply to me to send a task.`, message.message_id);
+    return;
+  }
+  if (message.chat.type !== 'private' && !getChatSession(chatId)?.project && !text.startsWith('/')) {
+    await sendMessage(chatId, 'Connect this topic with /project@chatgiuliowd_bot first.', message.message_id);
+    return;
+  }
   if (!text) {
     await sendMessage(chatId, 'Send a text prompt for Codex.', message.message_id);
     return;
   }
 
   if (text === '/start' || text === '/help') {
-    await sendMessage(chatId, `Send any prompt and I will keep a Codex session per chat in ${WORKDIR} using model ${MODEL}. Use /reset to clear context.`, message.message_id);
+    await sendMessage(chatId, `Send any prompt and I will keep a separate Codex session per topic in ${workdir(chatId)} using model ${MODEL}. Use /reset to clear context.`, message.message_id);
     return;
   }
 
   if (text === '/status') {
-    const status = busy ? `busy: ${currentTask}` : 'idle';
+    const status = activeTasks.has(stateKey(chatId)) ? 'busy' : 'idle';
     const session = getChatSession(chatId);
-    await sendMessage(chatId, `Codex bot is ${status}.\nworkdir: ${WORKDIR}\nmodel: ${MODEL}\nthread: ${session && session.threadId ? session.threadId : 'none'}`, message.message_id);
+    await sendMessage(chatId, `Codex bot is ${status}.\nworkdir: ${workdir(chatId)}\nmodel: ${MODEL}\nthread: ${session && session.threadId ? session.threadId : 'none'}`, message.message_id);
     return;
   }
 
@@ -287,16 +321,10 @@ async function handleMessage(message) {
     return;
   }
 
-  if (busy) {
-    await sendMessage(chatId, `Codex is busy with ${currentTask}. Try again after it finishes.`, message.message_id);
-    return;
-  }
-
-  busy = true;
-  currentTask = `chat ${chatId} at ${new Date().toISOString()}`;
+  activeTasks.set(stateKey(chatId), true);
 
   try {
-    const result = await runCodex(chatId, text);
+    const result = await projectQueues.enqueue(workdir(chatId), () => runCodex(chatId, text));
 
     if (result.code === 0) {
       await sendMessage(chatId, result.lastMessage || 'Codex completed with no final message.', message.message_id);
@@ -312,8 +340,7 @@ async function handleMessage(message) {
 
     await sendMessage(chatId, truncate(failure, MAX_PROCESS_OUTPUT), message.message_id);
   } finally {
-    busy = false;
-    currentTask = 'idle';
+    activeTasks.delete(stateKey(chatId));
   }
 }
 
@@ -331,8 +358,12 @@ async function poll() {
       for (const update of updates) {
         offset = update.update_id + 1;
         saveOffset(offset);
-        if (update.message) {
-          await handleMessage(update.message);
+        const message = update.message;
+        if (message && allowed(message, ALLOWED_CHAT_ID) && acceptsBotMessage(message, 'chatgiuliowd_bot', true)) {
+          const key = scopeKey(message.chat.id, message.message_thread_id);
+          context.run({key, threadId:message.message_thread_id}, () => {
+            topicQueues.enqueue(key, () => handleMessage(message)).catch(error => console.error('Codex topic failed:',error.message));
+          });
         }
       }
     } catch (error) {

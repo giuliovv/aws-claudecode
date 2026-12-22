@@ -35,3 +35,29 @@ conversation occurs. The watcher leaves alerts pending if delivery fails.
 Delivery IDs are recorded after sending to suppress repeat notifications on retry.
 `testOnly: true` sends a labelled notification without invoking Claude.
 Tests: `node --test bot/topic-routing.test.cjs bot/oncall.test.cjs`.
+
+## Codex and Management
+
+Management is a separate topic with project `management` for EC2 maintenance,
+bridges and monitoring. It has independent conversations for each assistant.
+`general` remains available. Existing private conversations are retained.
+
+Codex source: `bot/local-codex-telegram.js`, installed at
+`/home/ubuntu/codex-telegram-bot.js`, service `codex-telegram.service`.
+Codex uses `/home/ubuntu/.codex-telegram-state.json`; Claude uses its own state.
+Both use chat-plus-topic keys and keep project selection across `/reset`.
+
+In groups, mention `@chatgiuliowd_bot` or reply to Codex to send it a task.
+Address commands explicitly, e.g. `/project@chatgiuliowd_bot management`.
+Claude ignores requests explicitly addressed to Codex, and handles ordinary
+prompts by default. Add Codex as a group admin so it receives messages normally.
+Both bots accept only the configured owner. Topic mappings may be preconfigured
+before adding the bot. New topics can also use each bot's `/project` command.
+
+Both bridges execute agents under a common `flock --exclusive --no-fork` lock
+keyed by project directory, preventing simultaneous runs on that directory across
+bots and on-call. Separate project directories can run concurrently. These locks
+coordinate bridge-launched agents; manually started processes must coordinate too.
+
+All bridge checks:
+`node --test bot/topic-routing.test.cjs bot/oncall.test.cjs bot/codex-topics.test.cjs`

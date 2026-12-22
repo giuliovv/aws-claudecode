@@ -58,7 +58,7 @@ test('bridge preserves legacy session, isolates topic state, routes replies to t
     assert.equal(sent[0].payload.message_thread_id,2);
     assert.equal(sent[0].payload.chat_id,-100);
     await context.run({key:'-100:4',threadId:4},async()=>{
-      sandbox.message = {chat:{id:-100,type:'supergroup'},from:{id:123},message_id:11,text:'/project@mybot murder'};
+      sandbox.message = {chat:{id:-100,type:'supergroup'},from:{id:123},message_id:11,text:'/project@giuliowd_bot murder'};
       await vm.runInContext('handleMessage(message)',sandbox);
       assert.equal(vm.runInContext('workdir(-100)',sandbox),'/home/ubuntu/ny-murder-mystery');
       vm.runInContext("setChatSession(-100, 'fresh'); clearChatSession(-100)",sandbox);
@@ -71,4 +71,29 @@ test('bridge preserves legacy session, isolates topic state, routes replies to t
     });
 
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+});
+test('management and bot addressing keep the two assistants separate',()=>{
+ const { acceptsBotMessage, PROJECTS }=require('./topic-routing.cjs');
+ assert.equal(projectFromName('Management'),'management');
+ assert.equal(PROJECTS.management,'/home/ubuntu/giuliowd');
+ const message=text=>({chat:{type:'supergroup'},text});
+ assert(acceptsBotMessage(message('hello'),'giuliowd_bot'));
+ assert(!acceptsBotMessage(message('hello'),'chatgiuliowd_bot',true));
+ assert(acceptsBotMessage(message('@chatgiuliowd_bot check this'),'chatgiuliowd_bot',true));
+ assert(!acceptsBotMessage(message('@chatgiuliowd_bot check this'),'giuliowd_bot'));
+ assert(!acceptsBotMessage(message('/reset@giuliowd_bot'),'chatgiuliowd_bot',true));
+ assert(acceptsBotMessage(message('/project@chatgiuliowd_bot management'),'chatgiuliowd_bot',true));
+ assert(acceptsBotMessage({chat:{type:'private'},text:'hello'},'chatgiuliowd_bot',true));
+});
+test('both agents use the same operating-system project lock',async()=>{
+ const {lockedCommand}=require('./topic-routing.cjs');const {spawn,spawnSync}=require('node:child_process');const {once}=require('node:events');
+ const dir='/tmp/agent-project-lock-test-'+process.pid;
+ const [binary,args]=lockedCommand(process.execPath,['-e',"console.log('ready');setInterval(()=>{},1000)"],dir);
+ const held=spawn(binary,args,{stdio:['ignore','pipe','pipe']});await once(held.stdout,'data');
+ try{
+  const [next,other]=lockedCommand(process.execPath,['-e','process.exit(0)'],dir);
+  assert.equal(spawnSync(next,['--nonblock',...other]).status,1);
+ }finally{held.kill('SIGTERM');await once(held,'close');}
+ const [next,other]=lockedCommand(process.execPath,['-e','process.exit(0)'],dir);
+ assert.equal(spawnSync(next,['--nonblock',...other]).status,0);
 });

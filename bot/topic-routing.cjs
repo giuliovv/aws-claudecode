@@ -3,6 +3,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const context = new AsyncLocalStorage();
 const PROJECTS = {
   general: '/home/ubuntu/giuliowd',
+  management: '/home/ubuntu/giuliowd',
   robots: '/home/ubuntu/cloud_slam',
   houseswipe: '/home/ubuntu/houseswipe-private',
   murder: '/home/ubuntu/ny-murder-mystery',
@@ -19,8 +20,29 @@ function projectFromName(name = '') {
   if (n.includes('murder')) return 'murder';
   if (n.includes('houseswipe')) return 'houseswipe';
   if (n.includes('robot') || n.includes('cloudslam')) return 'robots';
+  if (n.includes('management') || n.includes('serveradmin')) return 'management';
   if (n.includes('general')) return 'general';
   return null;
+}
+function acceptsBotMessage(message, username, requireAddress = false) {
+  if (message.chat?.type === 'private') return true;
+  if (message.forum_topic_created || message.forum_topic_edited) return true;
+  const text = message.text || '';
+  const command = text.match(/^\/\w+@(\w+)/);
+  if (command) return command[1].toLowerCase() === username.toLowerCase();
+  const mentions = [...text.matchAll(/@(giuliowd_bot|chatgiuliowd_bot)\b/gi)].map(x => x[1].toLowerCase());
+  if (mentions.length) return mentions.includes(username.toLowerCase());
+  const replied = message.reply_to_message?.from;
+  if (replied?.is_bot) return replied.username?.toLowerCase() === username.toLowerCase();
+  return !requireAddress;
+}
+function lockedCommand(binary, args, directory) {
+  const fs = require('node:fs');
+  const crypto = require('node:crypto');
+  const root = '/home/ubuntu/.agent-project-locks';
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const name = crypto.createHash('sha256').update(directory).digest('hex');
+  return ['flock', ['--exclusive', '--no-fork', `${root}/${name}.lock`, binary, ...args]];
 }
 class Queues {
   constructor() { this.tails = new Map(); this.counts = new Map(); }
@@ -36,4 +58,4 @@ class Queues {
     });
   }
 }
-module.exports = { context, PROJECTS, scopeKey, allowed, projectFromName, Queues };
+module.exports = { context, PROJECTS, scopeKey, allowed, projectFromName, acceptsBotMessage, lockedCommand, Queues };
