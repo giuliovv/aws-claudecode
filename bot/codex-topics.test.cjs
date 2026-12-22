@@ -29,6 +29,8 @@ test('Codex topic setup, project cwd, lock, resume, reset, reply routing and pri
    assert.equal(vm.runInContext('getChatSession(-100).threadId',sandbox),undefined);
    assert.equal(vm.runInContext('getChatSession(-100).project',sandbox),'management');
    const count=sent.length;sandbox.message.text='@giuliowd_bot hello';await vm.runInContext('handleMessage(message)',sandbox);assert.equal(sent.length,count);
+   sandbox.message.text='plain topic prompt';await vm.runInContext('handleMessage(message)',sandbox);assert.equal(sent.length,count+1);
+   sandbox.message.chat.id=-1005857745074;sandbox.message.text='/project robots';await vm.runInContext('handleMessage(message)',sandbox);assert.equal(sent.length,count+1);
   });
   assert.equal(vm.runInContext('getChatSession(123).threadId',sandbox),'original');
  }finally{fs.rmSync(dir,{recursive:true,force:true});}

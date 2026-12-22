@@ -47,12 +47,16 @@ Codex source: `bot/local-codex-telegram.js`, installed at
 Codex uses `/home/ubuntu/.codex-telegram-state.json`; Claude uses its own state.
 Both use chat-plus-topic keys and keep project selection across `/reset`.
 
-In groups, mention `@chatgiuliowd_bot` or reply to Codex to send it a task.
-Address commands explicitly, e.g. `/project@chatgiuliowd_bot management`.
-Claude ignores requests explicitly addressed to Codex, and handles ordinary
-prompts by default. Add Codex as a group admin so it receives messages normally.
-Both bots accept only the configured owner. Topic mappings may be preconfigured
-before adding the bot. New topics can also use each bot's `/project` command.
+Use separate Telegram groups: one containing only Claude, one containing only
+Codex. Each group has its own project topics and Management topic. Codex ignores
+Claude's group (`CODEX_EXCLUDED_GROUP_IDS`, default `-1005857745074`). No Codex
+session mappings are retained for that group.
+
+In Codex's group, send ordinary messages without mentions. Topic creation events
+can select projects by name. For existing topics use `/project robots`,
+`/project houseswipe`, `/project murder`, `/project management` or `/project general`.
+Make Codex a group admin so it can receive ordinary prompts. Both bots accept
+only the configured owner's messages. Each assistant keeps its own session store.
 
 Both bridges execute agents under a common `flock --exclusive --no-fork` lock
 keyed by project directory, preventing simultaneous runs on that directory across

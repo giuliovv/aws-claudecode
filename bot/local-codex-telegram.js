@@ -13,6 +13,8 @@ const TELEGRAM_TOKEN = process.env.CODEX_TELEGRAM_BOT_TOKEN || '';
 const MODEL = process.env.CODEX_MODEL || 'gpt-5.3-codex';
 const WORKDIR = process.env.CODEX_WORKDIR || '/home/ubuntu/giuliowd';
 const ALLOWED_CHAT_ID = process.env.CODEX_ALLOWED_CHAT_ID || '';
+// Claude has its own group. Codex must never attach sessions to it.
+const EXCLUDED_GROUP_IDS = new Set((process.env.CODEX_EXCLUDED_GROUP_IDS || '-1005857745074').split(','));
 const OFFSET_FILE = '/home/ubuntu/.codex-telegram-offset';
 const STATE_FILE = '/home/ubuntu/.codex-telegram-state.json';
 const MAX_REPLY_CHARS = 3500;
@@ -265,7 +267,7 @@ function runCodex(chatId, prompt) {
 
 async function handleMessage(message) {
   const chatId = message.chat && message.chat.id;
-  if (!chatId || !allowed(message, ALLOWED_CHAT_ID) || !acceptsBotMessage(message, 'chatgiuliowd_bot', true)) {
+  if (!chatId || EXCLUDED_GROUP_IDS.has(String(chatId)) || !allowed(message, ALLOWED_CHAT_ID) || !acceptsBotMessage(message, 'chatgiuliowd_bot')) {
     return;
   }
 
@@ -291,7 +293,7 @@ async function handleMessage(message) {
       return;
     }
     state.chats[stateKey(chatId)] = { ...current, project }; saveState(state);
-    await sendMessage(chatId, `Codex topic connected to ${project}. Mention @chatgiuliowd_bot or reply to me to send a task.`, message.message_id);
+    await sendMessage(chatId, `Codex topic connected to ${project}. Send messages normally in this topic.`, message.message_id);
     return;
   }
   if (message.chat.type !== 'private' && !getChatSession(chatId)?.project && !text.startsWith('/')) {
@@ -359,7 +361,7 @@ async function poll() {
         offset = update.update_id + 1;
         saveOffset(offset);
         const message = update.message;
-        if (message && allowed(message, ALLOWED_CHAT_ID) && acceptsBotMessage(message, 'chatgiuliowd_bot', true)) {
+        if (message && !EXCLUDED_GROUP_IDS.has(String(message.chat.id)) && allowed(message, ALLOWED_CHAT_ID) && acceptsBotMessage(message, 'chatgiuliowd_bot')) {
           const key = scopeKey(message.chat.id, message.message_thread_id);
           context.run({key, threadId:message.message_thread_id}, () => {
             topicQueues.enqueue(key, () => handleMessage(message)).catch(error => console.error('Codex topic failed:',error.message));
