@@ -50,10 +50,12 @@ No new off-instance backup service has been provisioned by this change.
 
 ## Restore sequence
 
-1. Provision the host using **ClaudeServer** after reviewing the CDK diff. Its
-   current GitHub user data still describes the older tmux/plugin Claude bridge:
-   CDK alone does **not** yet install today's complete setup. Do not deploy
-   **ClaudeCodeStack** as a substitute.
+1. Use the [guided deployment script](https://github.com/giuliovv/giuliowd/blob/main/scripts/deploy-agents.py)
+   from the infrastructure repo: `python3 scripts/deploy-agents.py`. It prompts for
+   configuration, saves/reuses Parameter Store SecureString, and shows a CDK diff
+   before deployment. It defaults to a fresh `AgentsServer` stack and opts into
+   modern bootstrap; existing `ClaudeServer` definitions without those contexts
+   retain legacy bootstrap. Do not deploy **ClaudeCodeStack** as a substitute.
 2. Install Node, Git, Python, AWS CLI, `flock`, and the Claude/Codex CLIs. Restore
    access to private repositories. Clone this repo to `/home/ubuntu/aws-claudecode`.
 3. Clone the project repositories to the paths in `bot/topic-routing.cjs`.
@@ -73,8 +75,9 @@ No new off-instance backup service has been provisioned by this change.
 
 ## Remaining infrastructure work
 
-Update **ClaudeServer** bootstrap to install the versioned local bridge files,
-securely retrieve runtime secrets, and restore an encrypted, private off-instance
-backup. Add a scheduled backup policy and verify recovery on an isolated test
-host with Telegram polling disabled. This needs a separate reviewed infrastructure
-change; no EC2 replacement, IAM change, or backup resource was deployed here.
+The infrastructure deployment wizard now installs pinned bridge files and reads
+runtime secrets from Parameter Store on a fresh host. Private session backups and
+automatic restoration remain separate work: add an encrypted off-instance backup,
+a scheduled policy, and an isolated restore test with Telegram polling disabled.
+The wizard has been checked without launching a new EC2. No replacement, IAM
+change, Parameter Store write, or backup resource was deployed during development.
