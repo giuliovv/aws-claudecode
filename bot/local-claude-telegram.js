@@ -4,6 +4,9 @@ require('node:dns').setDefaultResultOrder('ipv4first');
 
 const fs = require('fs');
 const { spawn } = require('child_process');
+const { context, PROJECTS, scopeKey, allowed, projectFromName, Queues } = require('./topic-routing.cjs');
+const topicQueues = new Queues();
+const projectQueues = new Queues();
 
 const TELEGRAM_TOKEN = process.env.CLAUDE_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '';
 const DEFAULT_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
@@ -37,8 +40,9 @@ if (!TELEGRAM_TOKEN) {
 }
 
 const telegramApiBase = `https://api.telegram.org/bot${TELEGRAM_TOKEN}`;
-let busy = false;
-let currentTask = 'idle';
+const activeTasks = new Map();
+function stateKey(chatId) { return context.getStore()?.key || String(chatId); }
+function workdir(chatId) { return PROJECTS[getChatState(chatId)?.project] || WORKDIR; }
 const pendingLogins = new Map();
 
 function delay(ms) {
@@ -87,7 +91,7 @@ function saveOffset(offset) {
 
 function getChatState(chatId) {
   const state = loadJson(STATE_FILE, { chats: {} });
-  return state.chats[String(chatId)] || null;
+  return state.chats[stateKey(chatId)] || null;
 }
 
 function getChatModel(chatId) {
@@ -96,8 +100,8 @@ function getChatModel(chatId) {
 
 function setChatSession(chatId, sessionId) {
   const state = loadJson(STATE_FILE, { chats: {} });
-  const current = state.chats[String(chatId)] || {};
-  state.chats[String(chatId)] = {
+  const current = state.chats[stateKey(chatId)] || {};
+  state.chats[stateKey(chatId)] = {
     ...current,
     sessionId,
     model: current.model || DEFAULT_MODEL,
@@ -108,8 +112,8 @@ function setChatSession(chatId, sessionId) {
 
 function setChatModel(chatId, model) {
   const state = loadJson(STATE_FILE, { chats: {} });
-  const current = state.chats[String(chatId)] || {};
-  state.chats[String(chatId)] = {
+  const current = state.chats[stateKey(chatId)] || {};
+  state.chats[stateKey(chatId)] = {
     ...current,
     model,
     updatedAt: new Date().toISOString(),
@@ -119,9 +123,10 @@ function setChatModel(chatId, model) {
 
 function clearChatSession(chatId) {
   const state = loadJson(STATE_FILE, { chats: {} });
-  const current = state.chats[String(chatId)] || {};
-  state.chats[String(chatId)] = {
-    ...(current.model ? { model: current.model } : {}),
+  const current = state.chats[stateKey(chatId)] || {};
+  state.chats[stateKey(chatId)] = {
+    ...current,
+    sessionId: undefined,
     updatedAt: new Date().toISOString(),
   };
   saveJson(STATE_FILE, state);
@@ -164,6 +169,7 @@ async function sendMessage(chatId, text, replyToMessageId) {
   for (const chunk of splitMessage(text)) {
     await telegram('sendMessage', {
       chat_id: chatId,
+      message_thread_id: context.getStore()?.threadId,
       text: chunk,
       reply_to_message_id: replyToMessageId,
       allow_sending_without_reply: true,
@@ -174,14 +180,10 @@ async function sendMessage(chatId, text, replyToMessageId) {
 
 async function sendChatAction(chatId, action = 'typing') {
   try {
-    await telegram('sendChatAction', { chat_id: chatId, action });
+    await telegram('sendChatAction', { chat_id: chatId, message_thread_id: context.getStore()?.threadId, action });
   } catch {
     // Non-critical progress indicator.
   }
-}
-
-function isAllowedChat(chatId) {
-  return !ALLOWED_CHAT_ID || String(chatId) === String(ALLOWED_CHAT_ID);
 }
 
 function extractResult(stdout) {
@@ -254,7 +256,7 @@ async function beginLogin(chatId, replyToMessageId) {
   clearPendingLogin(chatId);
 
   const child = spawn(CLAUDE_BIN, ['auth', 'login'], {
-    cwd: WORKDIR,
+    cwd: workdir(chatId),
     env: {
       ...process.env,
       HOME: '/home/ubuntu',
@@ -384,7 +386,7 @@ function runClaude(chatId, prompt) {
     args.push(prompt);
 
     const child = spawn(CLAUDE_BIN, args, {
-      cwd: WORKDIR,
+      cwd: workdir(chatId),
       env: {
         ...process.env,
         HOME: '/home/ubuntu',
@@ -438,21 +440,52 @@ function runClaude(chatId, prompt) {
 
 async function handleMessage(message) {
   const chatId = message.chat?.id;
-  if (!chatId || !isAllowedChat(chatId)) return;
+  if (!chatId || !allowed(message, ALLOWED_CHAT_ID)) return;
 
-  const text = (message.text || '').trim();
-  if (!text) {
-    await sendMessage(chatId, 'Send a text prompt for Claude.', message.message_id);
+  const text = (message.text || '').trim().replace(/^(\/\w+)@\w+/, '$1');
+  const topicName = message.forum_topic_created?.name || message.forum_topic_edited?.name;
+  if (topicName) {
+    const state = loadJson(STATE_FILE, { chats: {} });
+    const current = state.chats[stateKey(chatId)] || {};
+    state.chats[stateKey(chatId)] = { ...current, topicName };
+    const project = projectFromName(topicName);
+    if (project && !current.sessionId) state.chats[stateKey(chatId)].project = project;
+    saveJson(STATE_FILE, state);
     return;
   }
-
+  if (!text) return;
+  if (text === '/project' || text.startsWith('/project ')) {
+    const project = text.slice(8).trim().toLowerCase();
+    if (!PROJECTS[project]) {
+      await sendMessage(chatId, 'Choose a project for this topic: /project robots, /project houseswipe, /project murder, or /project general.', message.message_id);
+      return;
+    }
+    const state = loadJson(STATE_FILE, { chats: {} });
+    const current = state.chats[stateKey(chatId)] || {};
+    if (current.sessionId && current.project !== project) {
+      await sendMessage(chatId, 'This topic already has a conversation. Use /reset before changing its project.', message.message_id);
+      return;
+    }
+    state.chats[stateKey(chatId)] = { ...current, project };
+    saveJson(STATE_FILE, state);
+    await sendMessage(chatId, `Topic connected to ${project}. It has its own Claude context.`, message.message_id);
+    return;
+  }
+  if (message.chat.type !== 'private' && (text === '/login' || text.startsWith('/login '))) {
+    await sendMessage(chatId, 'Use the private bot chat for account login.', message.message_id);
+    return;
+  }
+  if (message.chat.type !== 'private' && !getChatState(chatId)?.project && !text.startsWith('/')) {
+    await sendMessage(chatId, 'Connect this topic first: /project robots, /project houseswipe, /project murder, or /project general.', message.message_id);
+    return;
+  }
   if (text === '/start' || text === '/help') {
     await sendMessage(
       chatId,
       [
-        `Send any prompt and I will keep a Claude session per chat in ${WORKDIR}.`,
+        `Send any prompt and I will keep a separate Claude session per topic in ${workdir(chatId)}.`,
         `Current model: ${getChatModel(chatId)}`,
-        'Commands: /status, /auth, /login, /login <code>, /reset, /model, /model fable, /model sonnet-5.5, /model claude-opus-5',
+        'Commands: /project, /status, /auth, /login, /login <code>, /reset, /model, /model fable, /model sonnet-5.5, /model claude-opus-5',
       ].join('\n'),
       message.message_id,
     );
@@ -464,7 +497,7 @@ async function handleMessage(message) {
     const auth = await getAuthStatus();
     await sendMessage(
       chatId,
-      `Claude bridge is ${busy ? `busy: ${currentTask}` : 'idle'}.\nworkdir: ${WORKDIR}\nmodel: ${getChatModel(chatId)}\nsession: ${session?.sessionId || 'none'}\nauth: ${auth.loggedIn ? `logged in (${auth.authMethod || 'unknown'})` : 'not logged in'}`,
+      `Claude bridge is ${activeTasks.has(stateKey(chatId)) ? 'busy' : 'idle'}.\nworkdir: ${workdir(chatId)}\nmodel: ${getChatModel(chatId)}\nsession: ${session?.sessionId || 'none'}\nauth: ${auth.loggedIn ? `logged in (${auth.authMethod || 'unknown'})` : 'not logged in'}`,
       message.message_id,
     );
     return;
@@ -524,17 +557,11 @@ async function handleMessage(message) {
     return;
   }
 
-  if (busy) {
-    await sendMessage(chatId, `Claude is busy with ${currentTask}. Try again after it finishes.`, message.message_id);
-    return;
-  }
-
-  busy = true;
-  currentTask = `chat ${chatId} at ${new Date().toISOString()}`;
+  activeTasks.set(stateKey(chatId), true);
 
   try {
     await sendChatAction(chatId);
-    const result = await runClaude(chatId, text);
+    const result = await projectQueues.enqueue(workdir(chatId), () => runClaude(chatId, text));
 
     if (result.code === 0 && result.parsed && !result.parsed.is_error) {
       await sendMessage(chatId, result.parsed.result || 'Claude completed with no final message.', message.message_id);
@@ -550,8 +577,7 @@ async function handleMessage(message) {
 
     await sendMessage(chatId, truncate(failure, MAX_PROCESS_OUTPUT), message.message_id);
   } finally {
-    busy = false;
-    currentTask = 'idle';
+    activeTasks.delete(stateKey(chatId));
   }
 }
 
@@ -570,8 +596,13 @@ async function poll() {
       for (const update of updates) {
         offset = update.update_id + 1;
         saveOffset(offset);
-        if (update.message) {
-          await handleMessage(update.message);
+        const message = update.message;
+        if (message && allowed(message, ALLOWED_CHAT_ID)) {
+          const key = scopeKey(message.chat.id, message.message_thread_id);
+          console.log(`Telegram message received: scope=${key}`);
+          context.run({ key, threadId: message.message_thread_id }, () => {
+            topicQueues.enqueue(key, () => handleMessage(message)).catch(error => console.error('Topic handler failed:', error.message));
+          });
         }
       }
     } catch (error) {
