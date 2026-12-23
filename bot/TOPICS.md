@@ -65,3 +65,7 @@ coordinate bridge-launched agents; manually started processes must coordinate to
 
 All bridge checks:
 `node --test bot/topic-routing.test.cjs bot/oncall.test.cjs bot/codex-topics.test.cjs`
+
+Ski MCP is a Claude project topic: `/project ski`, working directory
+`/home/ubuntu/ski-mcp`. It uses a fresh independent conversation; creating the
+folder/topic does not start development or provision any project services.

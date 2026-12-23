@@ -7,6 +7,7 @@ const PROJECTS = {
   robots: '/home/ubuntu/cloud_slam',
   houseswipe: '/home/ubuntu/houseswipe-private',
   murder: '/home/ubuntu/ny-murder-mystery',
+  ski: '/home/ubuntu/ski-mcp',
 };
 function scopeKey(chatId, threadId) {
   return threadId ? `${chatId}:${threadId}` : String(chatId);
@@ -17,6 +18,7 @@ function allowed(message, ownerId) {
 }
 function projectFromName(name = '') {
   const n = name.toLowerCase().replace(/[^a-z]/g, '');
+  if (n === 'skimcp' || n === 'ski') return 'ski';
   if (n.includes('murder')) return 'murder';
   if (n.includes('houseswipe')) return 'houseswipe';
   if (n.includes('robot') || n.includes('cloudslam')) return 'robots';
